@@ -372,8 +372,25 @@ static inline LearningRate exponential_learning_rate(float lr_begin, float lr_en
     };
 }
 
-static inline float learningrate_get_current(LearningRate lr, uint32_t t);
-static inline float learningrate_get_base(LearningRate lr);
+static inline float learningrate_get_current(LearningRate lr, uint32_t step) {
+    switch (lr.type) {
+        case LEARNING_RATE_CONSTANT: return lr.data.constant.learning_rate;
+        case LEARNING_RATE_EXPONENTIAL: {
+            float t = (float)t / (float)lr.data.exponential.expected_steps;
+            if (t > 1.0f) t = 1.0f;
+            
+            return lr.data.exponential.lr_end
+                + (lr.data.exponential.lr_begin - lr.data.exponential.lr_end)
+                * powf(1.0f - t, lr.data.exponential.exponent);
+        }
+    }
+}
+static inline float learningrate_get_base(LearningRate lr) {
+    switch (lr.type) {
+        case LEARNING_RATE_CONSTANT: return lr.data.constant.learning_rate;
+        case LEARNING_RATE_EXPONENTIAL: return lr.data.exponential.lr_begin;
+    }
+}
 
 static inline void sgd_step(Matrix* value, Matrix* gradient, LearningRate lr, uint32_t t) {
     assert(value);
@@ -562,7 +579,6 @@ static inline void dense_forward(DenseLayer* dense, Matrix const* input, Matrix*
 static inline void activation_forward(Activationlayer* activation, Matrix const* input, Matrix* output, bool train);
 static inline void softmax_forward(SoftmaxLayer* softmax, Matrix const* input, Matrix* output, bool train);
 static inline void rmsnorm_forward(RMSNormLayer* rmsnorm, Matrix const* input, Matrix* output, bool train);
-
 static inline void dense_backward(DenseLayer* dense, Matrix const* input, Matrix* output);
 static inline void activation_backward(Activationlayer* activation, Matrix const* input, Matrix* output);
 static inline void softmax_backward(SoftmaxLayer* softmax, Matrix const* input, Matrix* output);
@@ -663,12 +679,34 @@ static inline void _mlp_forward(MLP* mlp, Matrix* inout, bool train) {
 
         for (uint32_t c = 0; c < MAX_OUTGOING; ++c) {
             const uint32_t connection = mlp->layers[i].outgoing[c];
-            if (connection == UINT32_MAX) continue;
+            if (connection == UINT32_MAX) break;
             mat_add_into(&mlp->layers[i].output, &mlp->layers[connection].input);
         }
     }
 
     mat_copy_into(&mlp->layers[mlp->layer_count - 1].output, inout);
+}
+
+static inline void mlp_backward(MLP* mlp, Matrix* inout /* gradient */) {
+    assert(mlp);
+    assert(inout);
+
+    for (uint32_t i = 0; i < mlp->layer_count; ++i)
+        mat_zero(&mlp->layers[i].gradient_input);
+
+    mat_copy_into(inout, &mlp->layers[mlp->layer_count - 1].gradient_input);
+
+    for (uint32_t i = mlp->layer_count; i-- > 0;) {
+        layer_backward(&mlp->layers[i], &mlp->layers[i].gradient_input, &mlp->layers[i].gradient_output);
+
+        for (uint32_t c = 0; c < MAX_INCOMING; ++c) {
+            const uint32_t connection = mlp->layers[i].incoming[c];
+            if (connection == UINT32_MAX) break;
+            mat_add_into(&mlp->layers[i].gradient_output, &mlp->layers[connection].gradient_input);
+        }
+    }
+    
+    mat_copy_into(&mlp->layers[0].gradient_output, inout);
 }
 
 static inline void mlp_forward(MLP* mlp, Matrix* inout) {
