@@ -1,4 +1,4 @@
-CC ?= gcc
+CC ?= clang
 
 BUILD ?= release
 BUILD_DIR = build/$(BUILD)
