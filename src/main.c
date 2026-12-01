@@ -11,7 +11,7 @@ static float relu_backward(float x) {
 }
 
 static float learn(float x) {
-    return sinf(x * 2.0f * 3.1415f);
+    return sinf(2.0f * x * 2.0f * 3.1415f);
 }
 
 int main(void) {
@@ -38,7 +38,7 @@ int main(void) {
     Matrix input  = mat_new(1, 1);
     Matrix output = mat_new(1, 1);
     
-    for (uint32_t i = 0; i < 10000; ++i) {
+    for (uint32_t i = 0; i < 1000000; ++i) {
         input .values[0] = (float)rand() / (float)RAND_MAX;
         output.values[0] = learn(input.values[0]);
         
