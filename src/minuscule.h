@@ -148,7 +148,7 @@ typedef struct {
     LearningRate learning_rate;
     LossFunction loss_function;
     Layer* layers;
-    Matrix activation; // tmp buffer
+    Matrix temp_activation;
     
     uint32_t mini_batch;
     uint32_t layer_count;
@@ -212,6 +212,12 @@ static inline void mat_fill(Matrix* m, float value) {
     assert(m);
     for (uint32_t i = 0; i < mat_elements(m); ++i)
         m->values[i] = value;
+}
+
+static inline void mat_random(Matrix* m, float min, float max) {
+    assert(m);
+    for (uint32_t i = 0; i < mat_elements(m); ++i)
+        m->values[i] = (float)rand() / (float)RAND_MAX * (max - min) + min;
 }
 
 static inline void mat_copy_into(Matrix const* src, Matrix* dest) {
@@ -316,6 +322,16 @@ static inline void mat_mul_into(Matrix const* a, Matrix const* b, Matrix* out, b
         case 2: _mat_mul_into_tn(a, b, out); break;
         case 3: _mat_mul_into_tt(a, b, out); break;
     }
+}
+
+// DO NOT free the returned matrix, its a slice of input matrix
+static inline Matrix mat_get_column_slice(Matrix* m, uint32_t column) {
+    assert(m);
+    return (Matrix){
+        .values = mat_at(m, 0, column),
+        .rows   = m->rows,
+        .cols   = 1,
+    };
 }
 
 static inline OptimizerConfig adamw_new(float betta_1, float betta_2, float lambda) {
@@ -504,8 +520,7 @@ static inline Layer dense_new(uint32_t fan_in, uint32_t fan_out, InitOption init
         default: __builtin_unreachable();
     }
 
-    for (uint32_t i = 0; i < mat_elements(&layer.data.dense.weights.value); ++i)
-        layer.data.dense.weights.value.values[i] = ((float)rand() / (float)RAND_MAX * 2.0f - 1.0f) * range;
+    mat_random(&layer.data.dense.weights.value, -range, range);
 
     return layer;
 }
@@ -799,10 +814,10 @@ static inline void layer_apply_gradient(Layer* layer, LearningRate lr, uint32_t 
 
 static inline MLP mlp_new(void) {
     return (MLP){
-        .learning_rate = constant_learning_rate(0.005f),
-        .loss_function = LOSS_MSE,
-        .mini_batch    = 4,
-        .activation = mat_new(1, 1),
+        .learning_rate   = constant_learning_rate(0.005f),
+        .loss_function   = LOSS_MSE,
+        .mini_batch      = 4,
+        .temp_activation = mat_new(1, 1),
     };
 }
 
@@ -813,16 +828,9 @@ static inline void mlp_free(MLP* mlp) {
         layer_free(&mlp->layers[i]);
     
     if (mlp->layers) free(mlp->layers);
-    mat_free(&mlp->activation);
+    mat_free(&mlp->temp_activation);
 
     *mlp = (MLP){0};
-}
-
-static inline uint32_t mlp_push_layer(MLP* mlp, Layer layer) {
-    assert(mlp);
-    mlp->layers = realloc(mlp->layers, ++mlp->layer_count * sizeof(Layer));
-    mlp->layers[mlp->layer_count - 1] = layer;
-    return (mlp->layer_count - 1);
 }
 
 static inline void mlp_connect_layer(MLP* mlp, uint32_t output_from, uint32_t into_input) {
@@ -852,6 +860,17 @@ static inline void mlp_connect_layer(MLP* mlp, uint32_t output_from, uint32_t in
 
     assert(added_outgoing);
     assert(added_incoming);
+}
+
+static inline uint32_t mlp_push_layer(MLP* mlp, Layer layer, bool default_connect) {
+    assert(mlp);
+    mlp->layers = realloc(mlp->layers, ++mlp->layer_count * sizeof(Layer));
+    mlp->layers[mlp->layer_count - 1] = layer;
+
+    if (default_connect && mlp->layer_count > 1)
+        mlp_connect_layer(mlp, mlp->layer_count - 2, mlp->layer_count - 1);
+    
+    return (mlp->layer_count - 1);
 }
 
 static inline void _mlp_forward(MLP* mlp, Matrix* inout, bool train) {
@@ -915,25 +934,25 @@ static inline void mlp_train(MLP* mlp, Matrix const* input, Matrix const* desire
     assert(input);
     assert(desired_output);
     
-    mat_copy_into(input, &mlp->activation);
-    _mlp_forward(mlp, &mlp->activation, true);
+    mat_copy_into(input, &mlp->temp_activation);
+    _mlp_forward(mlp, &mlp->temp_activation, true);
 
-    const uint32_t n = mat_elements(&mlp->activation);
+    const uint32_t n = mat_elements(&mlp->temp_activation);
     
     for (uint32_t i = 0; i < n; ++i) {
         const float y = desired_output->values[i];
-        const float p = mlp->activation.values[i];
+        const float p = mlp->temp_activation.values[i];
 
         switch (mlp->loss_function) {
-            case LOSS_MSE:                       mlp->activation.values[i] = (p - y);                 break;
-            case LOSS_MAE:                       mlp->activation.values[i] = (p > y ? 1 : -1);        break;
-            case LOSS_BINARY_CROSS_ENTROPY:      mlp->activation.values[i] = (p - y) / (p * (1 - p)); break;
-            case LOSS_CATEGORICAL_CROSS_ENTROPY: mlp->activation.values[i] = -y / p;                  break;
+            case LOSS_MSE:                       mlp->temp_activation.values[i] = (p - y);                 break;
+            case LOSS_MAE:                       mlp->temp_activation.values[i] = (p > y ? 1 : -1);        break;
+            case LOSS_BINARY_CROSS_ENTROPY:      mlp->temp_activation.values[i] = (p - y) / (p * (1 - p)); break;
+            case LOSS_CATEGORICAL_CROSS_ENTROPY: mlp->temp_activation.values[i] = -y / p;                  break;
             default: __builtin_unreachable();
         }
     }
 
-    _mlp_backward(mlp, &mlp->activation);
+    _mlp_backward(mlp, &mlp->temp_activation);
 
     if (++mlp->step % mlp->mini_batch == 0) {
         mlp->step_optimizer++;

@@ -11,29 +11,30 @@ static float relu_backward(float x) {
 }
 
 static float learn(float x) {
-    return sinf(2.0f * x * 2.0f * 3.1415f);
+    return sinf(x * 2.0f * 3.1415f);
 }
 
 int main(void) {
     srand((unsigned int)time(0));
     
     MLP mlp = mlp_new();
-    mlp.mini_batch = 16;
+    mlp.learning_rate = exponential_learning_rate(0.01f, 0.001f, 2.0f, 1000000);
+    mlp.mini_batch = 32;
 
     OptimizerConfig config = adamw_new(0.9f, 0.999f, 0.001f);
 
-    uint32_t l0 = mlp_push_layer(&mlp, dense_new(1, 16, INIT_KAIMING, config));
-    uint32_t l1 = mlp_push_layer(&mlp, activation_new(16, relu, relu_backward));
-    uint32_t l2 = mlp_push_layer(&mlp, rmsnorm_new(16, config));
-    uint32_t l3 = mlp_push_layer(&mlp, softmax_new(16, 1.0f));
-    uint32_t l4 = mlp_push_layer(&mlp, dense_new(16, 1, INIT_KAIMING, config));
+    mlp_push_layer(&mlp, dense_new(1, 16, INIT_KAIMING, config), true);
+    mlp_push_layer(&mlp, activation_new(16, relu, relu_backward), true);
+    mlp_push_layer(&mlp, rmsnorm_new(16, config), true);
 
-    mlp_connect_layer(&mlp, l0, l1);
-    mlp_connect_layer(&mlp, l0, l3);
-    mlp_connect_layer(&mlp, l1, l2);
-    mlp_connect_layer(&mlp, l1, l4);
-    mlp_connect_layer(&mlp, l2, l3);
-    mlp_connect_layer(&mlp, l3, l4);
+    for (int i = 0; i < 5; ++i) {
+        mlp_push_layer(&mlp, dense_new(16, 16, INIT_KAIMING, config), true);
+        mlp_push_layer(&mlp, activation_new(16, relu, relu_backward), true);
+        mlp_push_layer(&mlp, rmsnorm_new(16, config), true);
+    }
+
+    mlp_push_layer(&mlp, dense_new(16, 1, INIT_KAIMING, config), true);
+        
     
     Matrix input  = mat_new(1, 1);
     Matrix output = mat_new(1, 1);
